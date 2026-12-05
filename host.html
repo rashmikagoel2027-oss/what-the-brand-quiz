@@ -8,6 +8,29 @@
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body>
+<style>
+.hostbar { position: fixed; top: 12px; right: 12px; display: flex; gap: 8px; z-index: 50; }
+.hostbar[hidden] { display: none; }
+.hb { font: inherit; font-weight: 800; font-size: 14px; padding: 8px 14px; border-radius: 6px; border: 0; cursor: pointer;
+      background: rgba(0,0,0,.35); color: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.3); }
+.hb:hover { background: rgba(0,0,0,.55); }
+.hb.danger { background: #e21b3c; }
+.modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px; }
+.modal { background: #fff; color: #222; border-radius: 10px; padding: 24px; max-width: 440px; width: 100%; box-shadow: 0 8px 0 rgba(0,0,0,.25); }
+.modal h2 { margin: 0 0 8px; font-weight: 900; color: #46178f; }
+.modal p { margin: 0 0 18px; font-weight: 600; line-height: 1.45; }
+.modal .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.modal .acts button { font: inherit; font-weight: 800; padding: 10px 16px; border-radius: 6px; border: 0; cursor: pointer; }
+.modal .cancel { background: #eee; color: #333; }
+.modal .ok { background: #46178f; color: #fff; }
+.modal .ok.red { background: #e21b3c; }
+.topbar { padding-right: 230px; }
+@media (max-width: 760px) { .topbar { padding-right: 0; margin-top: 44px; } }
+</style>
+<div class="hostbar" id="hostbar" hidden>
+  <button class="hb danger" id="endBtn">End quiz</button>
+  <button class="hb" id="restartBtn">Restart</button>
+</div>
 <div class="wrap" id="app"></div>
 <script type="module">
 import { rpc, sb, QUESTIONS, TOTAL_Q, NO_BOARD_FROM, OPTION_COLORS, SHAPES, $, esc, avatarHtml, secondsLeft, watchGame, store, load } from './common.js';
@@ -64,8 +87,37 @@ async function act(action, btn) {
   catch (e) { alert(e.message); if (btn) btn.disabled = false; }
 }
 
+function ask(title, text, okLabel, red) {
+  return new Promise(res => {
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal" role="dialog"><h2>${esc(title)}</h2><p>${esc(text)}</p>
+      <div class="acts"><button class="cancel">Cancel</button><button class="ok ${red ? 'red' : ''}">${esc(okLabel)}</button></div></div>`;
+    const done = v => { bg.remove(); res(v); };
+    bg.querySelector('.cancel').onclick = () => done(false);
+    bg.querySelector('.ok').onclick = () => done(true);
+    bg.onclick = e => { if (e.target === bg) done(false); };
+    document.body.appendChild(bg); bg.querySelector('.ok').focus();
+  });
+}
+
+function renderBar() {
+  const bar = $('#hostbar'), st = state && state.status;
+  bar.hidden = !st || st === 'lobby';
+  $('#endBtn').hidden = st === 'final';
+  $('#restartBtn').textContent = st === 'final' ? 'Play again (same players)' : 'Restart';
+}
+$('#endBtn').onclick = async () => {
+  if (await ask('End the quiz now?', 'The quiz stops here and the final podium (1st and 2nd) is shown using the scores so far.', 'End quiz', true)) act('end');
+};
+$('#restartBtn').onclick = async () => {
+  if (await ask('Restart the quiz?', 'Everyone stays joined with the same PIN, all scores go back to zero, and the game returns to the lobby. New players can join before you press Start.', 'Restart', true)) { revealSent = -1; act('restart'); }
+};
+
 function render() {
   clearInterval(tick);
+  document.querySelectorAll('.confetti').forEach(c => c.remove());
+  renderBar();
+  if (state.status === 'lobby') revealSent = -1;
   const s = state;
   if (s.status === 'lobby') return renderLobby();
   if (s.status === 'question') return renderQuestion();
