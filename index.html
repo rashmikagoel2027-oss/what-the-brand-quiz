@@ -20,8 +20,9 @@ function topbar(extra = '') {
   return `<div class="ptop">${avatarHtml(me.avatar, 40)}<span class="nm">${esc(me.name)}</span>${extra}</div>`;
 }
 
-function pinScreen(err = '') {
-  const pre = new URLSearchParams(location.search).get('pin') || '';
+function clearUrlPin() { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+
+function pinScreen(err = '', pre = '') {
   app.innerHTML = `<div class="center">
     <h1 class="logo">WHAT THE <span>BRAND?</span></h1>
     <div class="card">
@@ -29,9 +30,10 @@ function pinScreen(err = '') {
       <button class="btn full" id="go">Enter</button>
       <div class="err">${esc(err)}</div>
     </div></div>`;
-  const go = () => { const v = $('#pin').value.replace(/\D/g, ''); if (v.length !== 6) return pinScreen('Enter the 6-digit PIN on the big screen'); profileScreen(v); };
+  const go = () => { const v = $('#pin').value.replace(/\D/g, ''); if (v.length !== 6) return pinScreen('Enter the 6-digit PIN on the big screen', v); profileScreen(v); };
   $('#go').onclick = go; $('#pin').onkeydown = e => e.key === 'Enter' && go();
-  if (!pre) $('#pin').focus();
+  $('#pin').onfocus = e => e.target.select();
+  $('#pin').focus();
 }
 
 function profileScreen(pin, err = '', name = '', avatar = -1) {
@@ -51,7 +53,7 @@ function profileScreen(pin, err = '', name = '', avatar = -1) {
     app.querySelectorAll('.avatar-pick').forEach(x => x.classList.remove('sel'));
     b.classList.add('sel'); pick = +b.dataset.i;
   });
-  $('#back').onclick = () => pinScreen();
+  $('#back').onclick = () => { clearUrlPin(); pinScreen(); };
   $('#join').onclick = async (e) => {
     const n = $('#name').value.trim();
     if (!n) return ($('#err').textContent = 'Type your name');
@@ -63,7 +65,7 @@ function profileScreen(pin, err = '', name = '', avatar = -1) {
       start();
     } catch (er) {
       const m = er.message;
-      if (/PIN|started|full/i.test(m)) pinScreen(m); else profileScreen(pin, m, n, pick);
+      if (/PIN|started|full/i.test(m)) { clearUrlPin(); pinScreen(m); } else profileScreen(pin, m, n, pick);
     }
   };
 }
@@ -100,7 +102,7 @@ function lobby() {
     <p class="small" id="cnt">${state.players} players in</p>
     <div class="spinner"></div>
     <button class="link" id="leave">Not you? Leave</button></div>`;
-  $('#leave').onclick = () => { if (confirm('Leave this game? You will need to join again.')) { store('wtb_player'); watcher.stop(); me = null; pinScreen(); } };
+  $('#leave').onclick = () => { if (confirm('Leave this game? You will need to join again.')) { store('wtb_player'); watcher.stop(); me = null; clearUrlPin(); pinScreen(); } };
 }
 
 function question() {
@@ -190,7 +192,9 @@ async function boot() {
     } catch (e) {}
     store('wtb_player'); me = null;
   }
-  pinScreen();
+  // Scanned the QR code: the PIN is already in the link, so go straight to the profile screen
+  if (urlPin && /^\d{6}$/.test(urlPin)) profileScreen(urlPin);
+  else pinScreen();
 }
 boot();
 </script>

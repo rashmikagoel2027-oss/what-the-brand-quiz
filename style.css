@@ -119,3 +119,15 @@ button { font-family: inherit; cursor: pointer; border: 0; }
   .pod .block { width: 140px; }
   .bar { width: 60px; }
 }
+
+/* layout fixes after live test */
+.pinbar { flex-wrap: nowrap; }
+.pinbar .how { max-width: 320px; overflow-wrap: anywhere; }
+.qr img, .qr canvas { width: 170px; height: 170px; }
+.avatar-grid { gap: 6px; justify-items: center; }
+.avatar-pick { padding: 2px; border-width: 3px; }
+.avatar-pick .avatar { width: 50px !important; height: 50px !important; font-size: 29px !important; }
+@media (max-width: 760px) {
+  .pinbar { flex-wrap: wrap; gap: 16px; }
+  .qr img, .qr canvas { width: 130px; height: 130px; }
+}
