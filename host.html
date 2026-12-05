@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WHAT THE BRAND? · Host</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script type="module">
+import { rpc, sb, QUESTIONS, TOTAL_Q, NO_BOARD_FROM, OPTION_COLORS, SHAPES, $, esc, avatarHtml, secondsLeft, watchGame, store, load } from './common.js';
+
+const app = $('#app');
+let host = load('wtb_host');     // { game_id, pin, host_token }
+let state = null, watcher = null, renderedKey = '', tick = null, revealSent = -1, playersCh = null, players = [];
+
+const BASE = new URL('./', location.href).href;
+function joinUrl(pin) { return BASE + '?pin=' + pin; }
+
+function home(err = '') {
+  app.innerHTML = `<div class="center">
+    <h1 class="logo">WHAT THE <span>BRAND?</span></h1>
+    <p class="sub">Live marketing quiz · 20 questions · 60 seconds each · up to 40 players</p>
+    <button class="btn light" id="create" style="font-size:24px;padding:18px 34px">Create game</button>
+    ${host ? `<button class="link" id="resume">Resume game ${esc(host.pin)}</button>` : ''}
+    <div class="err" style="color:#ffd23f">${esc(err)}</div></div>`;
+  $('#create').onclick = async (e) => {
+    e.target.disabled = true;
+    try { host = await rpc('create_game'); store('wtb_host', host); start(); }
+    catch (er) { home(er.message); }
+  };
+  const r = $('#resume'); if (r) r.onclick = start;
+}
+
+async function refreshPlayers() {
+  const { data } = await sb.from('players').select('id,name,avatar,created_at').eq('game_id', host.game_id).order('created_at');
+  players = data || [];
+  if (state && state.status === 'lobby') renderLobbyPlayers();
+}
+
+function start() {
+  if (watcher) watcher.stop();
+  renderedKey = '';
+  watcher = watchGame(host.game_id, onState, 1500);
+  playersCh = sb.channel('players-' + host.game_id)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'players', filter: 'game_id=eq.' + host.game_id }, refreshPlayers)
+    .subscribe();
+  refreshPlayers();
+}
+
+function onState(s) {
+  state = s;
+  const key = s.status + ':' + s.q_index;
+  if (key !== renderedKey) { renderedKey = key; render(); }
+  else if (s.status === 'question') updateAnswered();
+  else if (s.status === 'lobby') { $('#count') && ($('#count').textContent = s.players + ' / 40 players'); if (s.players !== players.length) refreshPlayers(); }
+}
+
+async function act(action, btn) {
+  if (btn) btn.disabled = true;
+  try { const s = await rpc('host_action', { p_game: host.game_id, p_token: host.host_token, p_action: action }); if (s) onState(s); }
+  catch (e) { alert(e.message); if (btn) btn.disabled = false; }
+}
+
+function render() {
+  clearInterval(tick);
+  const s = state;
+  if (s.status === 'lobby') return renderLobby();
+  if (s.status === 'question') return renderQuestion();
+  if (s.status === 'reveal') return renderReveal();
+  if (s.status === 'leaderboard') return renderBoard();
+  if (s.status === 'final') return renderFinal();
+}
+
+function renderLobby() {
+  app.innerHTML = `
+    <div class="pinbar">
+      <div class="how">Join on your phone at<br><b>${esc(BASE.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</b></div>
+      <div><div class="small" style="color:#666;font-weight:800">GAME PIN</div><div class="pin">${esc(state.pin)}</div></div>
+      <div class="qr" id="qr"></div>
+    </div>
+    <div class="lobby-head">
+      <div class="count" id="count">${state.players} / 40 players</div>
+      <h1 class="logo" style="font-size:34px">WHAT THE <span>BRAND?</span></h1>
+      <button class="btn light" id="startBtn">Start</button>
+    </div>
+    <div class="players" id="plist"></div>
+    <div class="footer-actions"><button class="link" id="newGame">New game</button></div>`;
+  try { const qr = qrcode(0, 'M'); qr.addData(joinUrl(state.pin)); qr.make(); $('#qr').innerHTML = qr.createImgTag(4, 0); } catch (e) {}
+  $('#startBtn').onclick = (e) => { if (!players.length && !confirm('No players have joined yet. Start anyway?')) return; act('next', e.target); };
+  $('#newGame').onclick = () => { if (confirm('Start a brand-new game with a new PIN?')) { store('wtb_host'); host = null; watcher && watcher.stop(); home(); } };
+  renderLobbyPlayers();
+}
+function renderLobbyPlayers() {
+  const el = $('#plist'); if (!el) return;
+  el.innerHTML = players.length
+    ? players.map(p => `<div class="chip">${avatarHtml(p.avatar, 40)}<span>${esc(p.name)}</span></div>`).join('')
+    : `<div class="center"><div class="spinner"></div><p class="sub">Waiting for players…</p></div>`;
+  $('#count').textContent = players.length + ' / 40 players';
+}
+
+function optsHtml(q, correct = null, counts = null) {
+  return `<div class="opts">${q.a.map((t, i) => `
+    <div class="opt ${correct !== null && i !== correct ? 'dim' : ''}" style="background:${OPTION_COLORS[i]}">
+      ${SHAPES[i]}<span>${esc(t)}</span>${correct === i ? '<span class="tick">✔</span>' : ''}
+    </div>`).join('')}</div>`;
+}
+
+function renderQuestion() {
+  const i = state.q_index, q = QUESTIONS[i];
+  app.innerHTML = `
+    <div class="topbar"><span class="qnum">Question ${i + 1} of ${TOTAL_Q}</span><span class="qnum">PIN ${esc(state.pin)}</span></div>
+    <div class="qtext">${esc(q.q)}</div>
+    <div class="qmid">
+      <div class="timer" id="timer">60</div>
+      <div class="qimg">${q.img ? `<img src="${q.img}" alt="">` : ''}</div>
+      <div class="answered"><b id="ans">0</b>answers</div>
+    </div>
+    ${optsHtml(q)}
+    <div class="footer-actions"><button class="link" id="skip">End question now</button></div>`;
+  $('#skip').onclick = () => sendReveal();
+  updateAnswered();
+  const t = () => {
+    const left = secondsLeft(state.q_started_at);
+    const el = $('#timer'); if (!el) return;
+    el.textContent = Math.ceil(left);
+    el.classList.toggle('low', left <= 10);
+    if (left <= 0) sendReveal();
+  };
+  t(); tick = setInterval(t, 250);
+}
+function updateAnswered() {
+  const el = $('#ans'); if (el) el.textContent = state.answered + (state.players ? ' / ' + state.players : '');
+  if (state.status === 'question' && state.players > 0 && state.answered >= state.players) sendReveal();
+}
+function sendReveal() {
+  if (revealSent === state.q_index) return;
+  revealSent = state.q_index; act('reveal');
+}
+
+async function renderReveal() {
+  const i = state.q_index, q = QUESTIONS[i];
+  const last3 = i >= NO_BOARD_FROM, isLast = i === TOTAL_Q - 1;
+  app.innerHTML = `<div class="topbar"><span class="qnum">Question ${i + 1} of ${TOTAL_Q}</span><span class="qnum">PIN ${esc(state.pin)}</span></div>
+    <div class="qtext">${esc(q.q)}</div><div class="center" id="mid"><div class="spinner"></div></div><div id="opts"></div>
+    <div class="footer-actions"><button class="btn light" id="next" disabled>${isLast ? 'Final results' : last3 ? 'Next question' : 'Leaderboard'}</button></div>`;
+  let r = null;
+  for (let k = 0; k < 5 && !r; k++) { try { r = await rpc('question_result', { p_game: host.game_id, p_q: i }); } catch (e) {} if (!r) await new Promise(res => setTimeout(res, 600)); }
+  if (state.status !== 'reveal' || state.q_index !== i) return;
+  const counts = r ? r.counts : [0, 0, 0, 0], correct = r ? r.correct : null, max = Math.max(1, ...counts);
+  $('#mid').innerHTML = `<div style="display:flex;gap:40px;align-items:flex-end;justify-content:center;flex-wrap:wrap">
+     <div class="bars">${counts.map((c, k) => `<div class="bar ${k !== correct ? 'dim' : ''}"><span>${c}${k === correct ? ' ✔' : ''}</span>
+        <div class="fill" style="background:${OPTION_COLORS[k]};height:${Math.round(c / max * 150) + 8}px">${SHAPES[k]}</div></div>`).join('')}</div>
+     ${q.ans ? `<div class="ansimg"><img src="${q.ans}" alt=""></div>` : ''}</div>`;
+  $('#opts').innerHTML = optsHtml(q, correct);
+  const nb = $('#next'); nb.disabled = false;
+  nb.onclick = () => act(isLast ? 'final' : last3 ? 'next' : 'leaderboard', nb);
+}
+
+async function renderBoard() {
+  const i = state.q_index;
+  app.innerHTML = `<div class="center" style="justify-content:flex-start;padding-top:20px">
+    <h1 class="logo">Scoreboard</h1><p class="sub">After question ${i + 1} of ${TOTAL_Q}</p>
+    <div class="board" id="board"><div class="spinner" style="margin:auto"></div></div></div>
+    <div class="footer-actions"><button class="btn light" id="next">Next question</button></div>`;
+  $('#next').onclick = (e) => act('next', e.target);
+  const rows = await rpc('leaderboard', { p_game: host.game_id }).catch(() => []);
+  if (state.status !== 'leaderboard') return;
+  $('#board').innerHTML = (rows || []).map((p, k) => `<div class="row" style="animation-delay:${k * .12}s"><span class="rk">${k + 1}</span>${avatarHtml(p.avatar, 44)}<span>${esc(p.name)}</span><span class="sc">${p.score}</span></div>`).join('')
+    || '<p class="sub">No scores yet.</p>';
+}
+
+async function renderFinal() {
+  app.innerHTML = `<div class="center"><h1 class="logo">And the winners are…</h1><div class="podium" id="pod"></div>
+    <div class="footer-actions" style="justify-content:center"><button class="link" id="newGame">Start a new game</button></div></div>`;
+  $('#newGame').onclick = () => { store('wtb_host'); host = null; watcher && watcher.stop(); home(); };
+  const rows = await rpc('leaderboard', { p_game: host.game_id }).catch(() => []);
+  const [first, second] = rows || [];
+  const pod = (p, cls, medal, place) => p ? `<div class="pod ${cls}" id="${cls}">${avatarHtml(p.avatar, 90)}<div class="nm">${esc(p.name)}</div>
+      <div class="block"><span class="medal">${medal}</span><span>${place}</span><span class="pts">${p.score} pts</span></div></div>` : '';
+  $('#pod').innerHTML = pod(second, 'second', '🥈', '2nd') + pod(first, 'first', '🥇', '1st');
+  setTimeout(() => $('#second')?.classList.add('show'), 900);
+  setTimeout(() => { $('#first')?.classList.add('show'); confetti(); }, 3200);
+}
+
+function confetti() {
+  const c = document.createElement('div'); c.className = 'confetti';
+  const cols = ['#e21b3c', '#1368ce', '#d89e00', '#26890c', '#ffd23f', '#fff'];
+  for (let k = 0; k < 120; k++) {
+    const i = document.createElement('i');
+    i.style.left = Math.random() * 100 + 'vw'; i.style.background = cols[k % cols.length];
+    i.style.animationDuration = 2.5 + Math.random() * 2.5 + 's'; i.style.animationDelay = Math.random() * 1.5 + 's';
+    c.appendChild(i);
+  }
+  document.body.appendChild(c);
+}
+
+if (host) start(); else home();
+</script>
+</body>
+</html>
