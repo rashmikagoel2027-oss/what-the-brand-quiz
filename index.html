@@ -79,6 +79,8 @@ function start() {
 
 function onState(s) {
   state = s;
+  // host restarted the quiz: forget this phone's old answers
+  if (s.status === 'lobby' && Object.keys(answeredQ).length) { answeredQ = {}; store('wtb_answered', answeredQ); }
   const key = s.status + ':' + s.q_index;
   if (key !== renderedKey) { renderedKey = key; render(); }
   else if (s.status === 'lobby') { const c = $('#cnt'); if (c) c.textContent = s.players + ' players in'; }
